@@ -1,0 +1,53 @@
+---
+# 2-postgres-config.yml
+- name: Configurar PostgreSQL para LAPP Stack
+  hosts: kubernetes
+  become: true
+    
+  tasks:
+    # Añadimos una pausa para asegurar que el cluster PostgreSQL esté inicializado
+    - name: Esperar a que PostgreSQL se inicialice
+      pause:
+        seconds: 60
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+    
+    # Obtenemos el nombre del pod principal
+    - name: Obtener el nombre del pod principal de PostgreSQL
+      shell: kubectl get pods -l application=spilo -L spilo-role | grep master | awk '{print $1}'
+      register: pg_master_pod
+      changed_when: false
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      until: pg_master_pod.stdout != ""
+      retries: 20
+      delay: 10
+    
+    # Configuramos PostgreSQL para permitir conexiones externas
+    - name: Configurar PostgreSQL para permitir conexiones externas
+      shell: |
+        kubectl exec {{ pg_master_pod.stdout }} -- bash -c "
+        echo \"
+        # Permitir conexiones desde cualquier host
+        host all all 0.0.0.0/0 md5
+        \" >> /home/postgres/pgdata/pg_hba.conf && 
+        echo \"
+        listen_addresses = '*'
+        \" >> /home/postgres/pgdata/postgresql.conf"
+      when: pg_master_pod.stdout != ""
+      register: pg_config_result
+      ignore_errors: yes
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+    
+    # Reiniciar el pod de PostgreSQL si se hicieron cambios
+    - name: Reiniciar el pod de PostgreSQL para aplicar la configuración
+      shell: kubectl delete pod {{ pg_master_pod.stdout }}
+      when: pg_config_result.rc == 0 and pg_master_pod.stdout != ""
+      ignore_errors: yes
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false

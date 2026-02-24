@@ -1,0 +1,41 @@
+---
+# Playbook para actualizar la configuración de monitoreo
+- hosts: monitoring
+  become: yes
+  vars:
+    monitoring_dir: "/home/{{ ansible_user }}/monitoring"
+    prometheus_config_path: "{{ monitoring_dir }}/prometheus.yml"
+    grafana_dir: "{{ monitoring_dir }}/grafana"
+    grafana_dashboards_dir: "{{ grafana_dir }}/dashboards"
+
+  tasks:
+    - name: Asegurar que existe el directorio de dashboards
+      ansible.builtin.file:
+        path: "{{ grafana_dashboards_dir }}"
+        state: directory
+        mode: '0755'
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+
+    - name: Copiar prometheus.yml actualizado
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/prometheus.yml"
+        dest: "{{ prometheus_config_path }}"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+
+    - name: Copiar dashboard para todos los nodos
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/node-exporter-dashboard.json"
+        dest: "{{ grafana_dashboards_dir }}/kubernetes-cluster-dashboard.json"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+   
+    - name: Reiniciar servicios para aplicar cambios
+      ansible.builtin.shell:
+        cmd: cd {{ monitoring_dir }} && docker-compose restart prometheus
+      become_user: "{{ ansible_user }}"
+      register: restart_output
+      changed_when: restart_output.rc == 0

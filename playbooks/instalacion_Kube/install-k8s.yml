@@ -1,0 +1,32 @@
+---
+- hosts: kubernetes  # <-- ejecuta en TODOS los nodos (masters y workers)
+  become: yes
+  vars:
+    kubernetes_version: "1.32"
+  roles:
+    - common         # <-- Configuración común obligatoria
+    - containerd     # <-- Container Runtime obligatorio
+
+- hosts: master
+  become: yes
+  vars:
+    kubernetes_version: "1.32"
+  roles:
+    - kubernetes_master     # <-- Kubernetes (kubeadm init, sólo master)
+    - network        # <-- Red Kubernetes, sólo master
+
+- hosts: MultiMaster
+  become: yes
+  vars:
+    kubernetes_version: "1.32"
+  roles:
+    - common
+    - containerd
+    - kubernetes_workers   # <-- Kubernetes (kubeadm join, sólo workers)
+
+- hosts: workers
+  become: yes
+  vars:
+    kubernetes_version: "1.32"
+  roles:
+    - kubernetes_workers   # <-- Kubernetes (kubeadm join, sólo workers)

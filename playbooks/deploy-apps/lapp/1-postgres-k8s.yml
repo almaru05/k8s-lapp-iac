@@ -1,0 +1,176 @@
+---
+# 1-postgres-k8s.yml
+- name: Configurar PostgreSQL en Kubernetes
+  hosts: kubernetes
+  become: true
+    
+  tasks:
+    - name: Verificar si kubectl está disponible
+      shell: command -v kubectl || echo "no instalado"
+      register: kubectl_check
+      changed_when: false
+      when: inventory_hostname == groups['master'][0]
+      
+    - name: Instalar kubectl si no está disponible
+      shell: |
+        curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+        chmod +x ./kubectl
+        mv ./kubectl /usr/local/bin/kubectl
+      when: 
+        - inventory_hostname == groups['master'][0]
+        - "'no instalado' in kubectl_check.stdout"
+    
+    - name: Instalar dependencias Python en el nodo maestro
+      apt:
+        name:
+          - python3-pip
+          - python3-kubernetes
+          - apt-transport-https
+          - curl
+        state: present
+      when: inventory_hostname == groups['master'][0]
+      
+    - name: Verificar si Helm está instalado
+      shell: command -v helm || echo "no instalado"
+      register: helm_check
+      changed_when: false
+      when: inventory_hostname == groups['master'][0]
+    
+    - name: Instalar Helm en el nodo maestro
+      shell: |
+        curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      when: 
+        - inventory_hostname == groups['master'][0]
+        - "'no instalado' in helm_check.stdout"
+  
+    # Configuración inicial de PostgreSQL en Kubernetes
+    - name: Crear directorios para almacenamiento local
+      file:
+        path: "/mnt/disks/pgdata-{{ item }}"
+        state: directory
+        mode: '0777'
+      loop:
+        - 0
+        - 1
+      when: inventory_hostname in groups['workers']
+      
+    - name: Crear StorageClass local
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: local-storage
+          annotations:
+            storageclass.kubernetes.io/is-default-class: "true"
+        provisioner: kubernetes.io/no-provisioner
+        volumeBindingMode: WaitForFirstConsumer
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+    
+    - name: Eliminar PersistentVolumes existentes
+      shell: |
+        kubectl delete pv pgdata-acid-minimal-cluster-0-pv pgdata-acid-minimal-cluster-1-pv || true
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      
+    - name: Crear PersistentVolumes para cada nodo worker
+      shell: |
+        {% for worker_index in range(groups['workers'] | length) %}
+        {% set worker = groups['workers'][worker_index] %}
+        {% for disk_index in range(2) %}
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: PersistentVolume
+        metadata:
+          name: pgdata-acid-minimal-cluster-{{ worker_index }}-{{ disk_index }}-pv
+        spec:
+          capacity:
+            storage: 1Gi
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: local-storage
+          local:
+            path: /mnt/disks/pgdata-{{ disk_index }}
+          nodeAffinity:
+            required:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ worker.split('.')[0] }}
+          persistentVolumeReclaimPolicy: Retain
+        EOF
+        {% endfor %}
+        {% endfor %}
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      
+    - name: Verificar si Postgres Operator está instalado
+      shell: helm list | grep postgres-operator || echo "no instalado"
+      register: operator_status
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      changed_when: false
+      ignore_errors: yes
+      
+    - name: Añadir repositorio de Helm para Postgres Operator
+      shell: helm repo add postgres-operator-charts https://opensource.zalando.com/postgres-operator/charts/postgres-operator
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      ignore_errors: yes
+      
+    - name: Actualizar repositorios de Helm
+      command: helm repo update
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      
+    - name: Instalar Postgres Operator con Helm
+      shell: helm install postgres-operator postgres-operator-charts/postgres-operator
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      when: operator_status is defined and "'no instalado' in operator_status.stdout"
+      ignore_errors: yes
+      
+    - name: Actualizar Postgres Operator con Helm
+      shell: helm upgrade postgres-operator postgres-operator-charts/postgres-operator
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      when: operator_status is defined and "'no instalado' not in operator_status.stdout"
+      ignore_errors: yes
+      
+    - name: Crear cluster PostgreSQL
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: "acid.zalan.do/v1"
+        kind: postgresql
+        metadata:
+          name: acid-minimal-cluster
+        spec:
+          teamId: "acid"
+          volume:
+            size: 1Gi
+            storageClass: "local-storage"
+          numberOfInstances: {{ groups['workers'] | length }}
+          users:
+            postgres:
+              - superuser
+              - createdb
+          databases:
+            postgres: postgres
+          postgresql:
+            version: "17"
+          tolerations:
+          - key: "node-role.kubernetes.io/control-plane"
+            operator: "Exists"
+            effect: "NoSchedule"
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true

@@ -1,0 +1,63 @@
+---
+- name: Inicializar clúster Kubernetes (sólo en master)
+  shell: |
+    kubeadm init \
+      --control-plane-endpoint "{{ ansible_vip }}:6443" \
+      --upload-certs \
+      --apiserver-advertise-address="{{ ansible_host }}" \
+      --pod-network-cidr="{{ pod_network_cidr }}"
+  args:
+    creates: /etc/kubernetes/admin.conf
+
+
+- name: Crear directorio .kube para usuario root
+  file:
+    path: /root/.kube
+    state: directory
+    mode: '0755'
+
+- name: Copiar admin.conf para acceso con kubectl (usuario root)
+  copy:
+    src: /etc/kubernetes/admin.conf
+    dest: /root/.kube/config
+    remote_src: yes
+    mode: '0600'
+
+- name: Crear directorio .kube para usuario actual (explícito)
+  file:
+    path: "/home/user/.kube"
+    state: directory
+    owner: "user"
+    group: "user"
+    mode: '0755'
+
+- name: Copiar admin.conf para acceso con kubectl (usuario explícito)
+  copy:
+    src: /etc/kubernetes/admin.conf
+    dest: "/home/user/.kube/config"
+    remote_src: yes
+    owner: "user"
+    group: "user"
+    mode: '0600'
+
+- name: Instalar red Calico (CNI oficial rápido y sencillo)
+  shell: kubectl apply -f https://docs.projectcalico.org/manifests/calico.yaml
+  args:
+    creates: /etc/kubernetes/calico_installed.txt
+  register: calico_result
+  when: inventory_hostname == groups['master'][0]
+- name: Registrar instalación de Calico (evita repetición futura)
+  file:
+    path: /etc/kubernetes/calico_installed.txt
+    state: touch
+  when: calico_result is changed
+
+- name: "Esperar que todos los pods esenciales estén READY en kube-system"
+  shell: |
+    kubectl wait --for=condition=Ready pods --all -n kube-system --timeout=300s
+  register: wait_pods
+  retries: 5
+  delay: 30
+  until: wait_pods.rc == 0
+  changed_when: false
+  when: inventory_hostname == groups['master'][0]

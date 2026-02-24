@@ -1,0 +1,73 @@
+- hosts: workers
+  become: yes
+  tasks:
+    - name: Mostrar estado inicial del kubelet
+      shell: "systemctl status kubelet"
+      register: kubelet_state
+      ignore_errors: true
+
+    - name: Mostrar estado inicial del kubelet (debug)
+      debug:
+        var: kubelet_state.stdout
+
+    - name: Mostrar últimos 50 registros del kubelet (debug)
+      shell: "journalctl -u kubelet -n 50 --no-pager"
+      register: kubelet_logs
+      ignore_errors: true
+
+    - name: Mostrar logs del kubelet (debug)
+      debug:
+        var: kubelet_logs.stdout
+
+    - name: Limpiar configuración previa de Kubernetes y detener kubelet (si es necesario)
+      shell: |
+        kubeadm reset -f
+        systemctl stop kubelet
+        rm -rf /etc/kubernetes /var/lib/kubelet /var/lib/etcd /etc/cni /opt/cni
+      when: "'node/' + (lookup('pipe','hostname')).strip() not in (nodos_en_cluster.stdout_lines | default([]))"
+      ignore_errors: true
+
+    - name: Generar comando para unir workers al clúster
+      shell: kubeadm token create --print-join-command
+      register: join_command
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+
+    - name: Obtener nombre del nodo (hostname)
+      command: hostname
+      register: nodo_hostname
+
+    - name: Verificar si el nodo ya existe en el clúster
+      delegate_to: "{{ groups['master'][0] }}"
+      command: kubectl get nodes -o name
+      register: nodos_en_cluster
+
+    - name: Unir nodo worker al clúster Kubernetes
+      shell: "{{ join_command.stdout }} --ignore-preflight-errors=all"
+      when: "'node/' + nodo_hostname.stdout not in nodos_en_cluster.stdout_lines"
+
+    - name: Reiniciar kubelet para aplicar la unión
+      systemd:
+        name: kubelet
+        state: restarted
+
+    - name: Verificar que se haya generado /var/lib/kubelet/config.yaml
+      stat:
+        path: /var/lib/kubelet/config.yaml
+      register: kubelet_config
+
+    - name: Debug - Mostrar existencia de /var/lib/kubelet/config.yaml
+      debug:
+        msg: "El archivo /var/lib/kubelet/config.yaml se generó correctamente."
+      when: kubelet_config.stat.exists
+
+    - name: Esperar que el kubelet esté activo en el worker
+      shell: "systemctl is-active kubelet"
+      register: kubelet_status
+      retries: 15
+      delay: 20
+      until: kubelet_status.stdout.strip() == 'active'
+
+    - name: Debug - Estado final del kubelet
+      debug:
+        var: kubelet_status.stdout

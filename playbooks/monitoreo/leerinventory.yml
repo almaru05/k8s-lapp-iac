@@ -1,0 +1,10 @@
+
+
+# generate-prometheus-config.yml
+---
+- hosts: localhost
+  tasks:
+    - name: Generate Prometheus config from inventory
+      template:
+        src: /home/user/ansible_alex/playbooks/monitoreo/files/prometheus-config.yml.j2
+        dest: /home/user/ansible_alex/playbooks/monitoreo/files/prometheus.yml

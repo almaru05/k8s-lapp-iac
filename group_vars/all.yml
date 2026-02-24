@@ -1,0 +1,48 @@
+kubernetes_version: "1.32"
+ansible_vip: 192.168.1.202
+pod_network_cidr: 192.168.0.0/16
+docker_hub_username: "<DOCKER_HUB_USER>"
+docker_hub_password: "<DOCKER_HUB_PASSWORD>"
+
+#All
+
+
+# LAPP
+# Namespaces
+postgres_operator_namespace: default
+postgres_namespace: default
+web_app_namespace: default
+
+# Aplicación
+app_name: entorno-lapp
+web_domain: "tu_dominio.com"
+
+# Base de datos
+db_user: postgres
+db_password: <DB_PASSWORD>
+db_name: postgres
+
+# Rutas de archivos
+app_files_local_path: "/home/user/html"            # Ruta a los archivos de la aplicación en la máquina local
+remote_mount_path: "/data/app-files"               # Ruta donde se montarán los archivos en los nodos
+certificates_path: "/home/user/ansible_alex/Certficados_Lets_Encrypt"  # Ruta a los certificados SSL en la máquina local
+remote_cert_path: "/etc/apache2/ssl"               # Ruta donde se montarán los certificados en los nodos
+
+# Configuración de recursos de contenedores
+container_memory_limit: "256Mi"
+container_cpu_limit: "200m"
+container_memory_request: "128Mi"
+container_cpu_request: "100m"
+
+# Puertos
+http_nodeport: 30080
+https_nodeport: 30443
+
+
+# HA_PROXY
+haproxy_backend_masters: >-
+  {{
+    (groups['master'] + groups['MultiMaster'])
+    | map('extract', hostvars, ['ansible_host'])
+    | list
+  }}

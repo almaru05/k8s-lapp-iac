@@ -1,0 +1,75 @@
+---
+# 4-app-files-setup.yml
+- name: Preparar archivos de la aplicación en nodos Kubernetes
+  hosts: kubernetes
+  become: true
+    
+  tasks:
+    # Crear directorio en los nodos para los archivos de la aplicación
+    - name: Crear directorio para los archivos de la aplicación en cada nodo
+      file:
+        path: "{{ remote_mount_path }}"
+        state: directory
+        mode: '0755'
+      when: inventory_hostname in groups['workers']
+    
+    # Copiar archivos de la aplicación desde la máquina local a los nodos
+    - name: Copiar archivos de la aplicación a los nodos
+      copy:
+        src: "{{ app_files_local_path }}/"
+        dest: "{{ remote_mount_path }}/"
+        mode: '0644'
+        directory_mode: '0755'
+      when: inventory_hostname in groups['workers']
+    
+    # Crear un PersistentVolume para cada nodo con la ruta local
+    - name: Crear PersistentVolumes para los archivos de la aplicación
+      shell: |
+        {% for worker_index in range(groups['workers'] | length) %}
+        {% set worker = groups['workers'][worker_index] %}
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: PersistentVolume
+        metadata:
+          name: app-files-{{ worker_index }}-pv
+        spec:
+          capacity:
+            storage: 1Gi
+          accessModes:
+            - ReadWriteMany
+          storageClassName: local-storage
+          local:
+            path: {{ remote_mount_path }}
+          nodeAffinity:
+            required:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ worker.split('.')[0] }}
+          persistentVolumeReclaimPolicy: Retain
+        EOF
+        {% endfor %}
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+    
+    # Crear PersistentVolumeClaim para los archivos de la aplicación
+    - name: Crear PersistentVolumeClaim para los archivos de la aplicación
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: app-files-pvc
+          namespace: {{ web_app_namespace }}
+        spec:
+          accessModes:
+            - ReadWriteMany
+          storageClassName: local-storage
+          resources:
+            requests:
+              storage: 1Gi
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true

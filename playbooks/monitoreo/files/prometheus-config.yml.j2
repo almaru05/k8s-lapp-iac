@@ -1,0 +1,24 @@
+scrape_configs:
+  - job_name: 'kubernetes-nodes'
+    static_configs:
+      {% for host in groups['master'] -%}
+      - targets:
+         - "{{ hostvars[host].ansible_host }}:9100"
+        labels:
+          instance: "{{ host }}"
+          group: 'kubernetes-nodes'
+      {% endfor -%}
+      {% for host in groups['MultiMaster'] -%}
+      - targets:
+         - "{{ hostvars[host].ansible_host }}:9100"
+        labels:
+          instance: "{{ host }}"
+          group: 'kubernetes-nodes'
+      {% endfor -%}
+      {% for host in groups['workers'] -%}
+      - targets:
+         - "{{ hostvars[host].ansible_host }}:9100"
+        labels:
+          instance: "{{ host }}"
+          group: 'kubernetes-nodes'
+      {% endfor %}

@@ -1,0 +1,8 @@
+---
+- import_playbook: monitoreo/leerinventory.yml
+- import_playbook: monitoreo/PrepararMonitoreo.yml
+- import_playbook: monitoreo/DesplegarMonitoreo.yml
+- import_playbook: monitoreo/NodeExporterEnTodos.yml
+- import_playbook: monitoreo/ActualizarMonitoreo.yml
+
+

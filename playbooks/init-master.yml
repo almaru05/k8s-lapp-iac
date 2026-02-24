@@ -1,0 +1,24 @@
+- name: Inicializar el primer master
+  hosts: master
+  become: true
+  tasks:
+    - name: Ejecutar kubeadm init SOLO en el primer nodo
+      command: >
+        kubeadm init
+        --control-plane-endpoint "192.168.1.202:6443"
+        --upload-certs
+        --pod-network-cidr=10.244.0.0/16
+      when: inventory_hostname == groups['master'][0]
+
+    - name: Obtener token de join y certificate-key
+      shell: |
+        kubeadm token create --print-join-command > /tmp/join.txt
+        echo "--certificate-key $(kubeadm init phase upload-certs --upload-certs | tail -1)" >> /tmp/join.txt
+      when: inventory_hostname == groups['master'][0]
+
+    - name: Copiar archivo join.txt al controlador
+      fetch:
+        src: /tmp/join.txt
+        dest: /tmp/join.txt
+        flat: yes
+      when: inventory_hostname == groups['master'][0]

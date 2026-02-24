@@ -1,0 +1,101 @@
+- hosts: MultiMaster
+  become: yes
+  vars:
+    kubeconfig_source: /root/.kube/config
+    kubeconfig_dest: /root/.kube/config
+
+  pre_tasks:
+    - name: Asegurar que ~/.kube existe
+      file:
+        path: /root/.kube
+        state: directory
+        mode: '0755'
+    
+    - name: Leer el contenido del kubeconfig desde el nodo maestro
+      slurp:
+        src: "{{ kubeconfig_source }}"
+      register: kubeconfig_content
+      delegate_to: "{{ groups['master'][0] }}"
+    
+    - name: Escribir el kubeconfig en el nodo destino
+      copy:
+        content: "{{ kubeconfig_content['content'] | b64decode }}"
+        dest: "{{ kubeconfig_dest }}"
+        owner: root
+        group: root
+        mode: '0600'
+
+  tasks:
+    - name: Mostrar estado inicial del kubelet
+      shell: systemctl status kubelet
+      register: kubelet_state
+      ignore_errors: true
+
+    - name: Mostrar logs del kubelet
+      shell: journalctl -u kubelet -n 50 --no-pager
+      register: kubelet_logs
+      ignore_errors: true
+
+    - name: Verificar si el nodo ya existe en el clúster
+      delegate_to: "{{ groups['master'][0] }}"
+      command: kubectl get nodes -o name
+      register: nodos_en_cluster
+
+    - name: Obtener nombre del nodo
+      command: hostname
+      register: nodo_hostname
+
+    - name: Limpiar configuración previa si el nodo no está unido
+      shell: |
+        kubeadm reset -f
+        systemctl stop kubelet
+        rm -rf /etc/kubernetes /var/lib/kubelet /var/lib/etcd /etc/cni /opt/cni
+      when: "'node/' + nodo_hostname.stdout not in nodos_en_cluster.stdout_lines"
+      ignore_errors: true
+
+    - name: Obtener join command para control plane
+      shell: |
+        kubeadm token create --print-join-command
+      register: join_command
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+
+    - name: Obtener certificado de control plane
+      shell: |
+        kubeadm init phase upload-certs --upload-certs | tail -1
+      register: cert_key
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+
+    - name: Unir el nodo al clúster como control-plane
+      shell: |
+        {{ join_command.stdout }} \
+          --control-plane \
+          --certificate-key {{ cert_key.stdout }} \
+          --apiserver-advertise-address {{ ansible_host }} \
+          --apiserver-bind-port 6443 \
+          --v=5 \
+          --ignore-preflight-errors=all
+      when: "'node/' + nodo_hostname.stdout not in nodos_en_cluster.stdout_lines"
+
+    - name: Reiniciar kubelet
+      systemd:
+        name: kubelet
+        state: restarted
+
+    - name: Esperar que kubelet esté activo
+      shell: systemctl is-active kubelet
+      register: kubelet_status
+      retries: 10
+      delay: 15
+      until: kubelet_status.stdout.strip() == 'active'
+
+    - name: Confirmar unión al clúster
+      delegate_to: "{{ groups['master'][0] }}"
+      command: kubectl get nodes
+      register: nodes_after_join
+      run_once: true
+
+    - name: Mostrar nodos del clúster
+      debug:
+        var: nodes_after_join.stdout_lines

@@ -1,0 +1,119 @@
+---
+# 3-database-setup.yml
+- name: Crear esquema de base de datos para la aplicación
+  hosts: kubernetes
+  become: true
+    
+  tasks:    
+    # Obtenemos el nombre del pod principal
+    - name: Obtener el nombre del pod principal de PostgreSQL
+      shell: kubectl get pods -l application=spilo -L spilo-role | grep master | awk '{print $1}'
+      register: pg_master_pod
+      changed_when: false
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      until: pg_master_pod.stdout != ""
+      retries: 20
+      delay: 10
+    
+    # Crear base de datos y tablas para el proyecto
+    - name: Crear base de datos ENTORNO_LAPP y configurar tablas
+      shell: |
+        kubectl exec {{ pg_master_pod.stdout }} -- psql -U postgres -c "CREATE DATABASE \"ENTORNO_LAPP\";"
+        kubectl exec {{ pg_master_pod.stdout }} -- psql -U postgres -d ENTORNO_LAPP -c "
+        -- Crear tabla principal
+        CREATE TABLE entornos (
+          id_entornos SERIAL PRIMARY KEY,
+          nombre_entorno VARCHAR(100),
+          telefono VARCHAR(12),
+          direccion VARCHAR(254),
+          Ciudad VARCHAR(100),
+          Horario VARCHAR(100)
+        );
+
+        -- Crear tabla usuarios
+        CREATE TABLE usuarios (
+          id_usuarios SERIAL PRIMARY KEY,
+          nombre_persona VARCHAR(50),
+          apellido1 VARCHAR(150),
+          apellido2 VARCHAR(150),
+          nombre_usuario VARCHAR(150),
+          contrasena VARCHAR(254),
+          rol VARCHAR(50),
+          id_entorno INT,
+          CONSTRAINT usuarios_id_entorno_fk FOREIGN KEY (id_entorno)
+            REFERENCES entornos(id_entornos)
+        );
+
+        -- Crear tabla productos
+        CREATE TABLE productos (
+          id_producto SERIAL PRIMARY KEY,
+          producto VARCHAR(254) NOT NULL,
+          stock VARCHAR(100) NOT NULL,
+          id_entorno INT NOT NULL,
+          id_entornos INT,
+          CONSTRAINT productos_id_entorno_fk FOREIGN KEY (id_entorno)
+            REFERENCES entornos(id_entornos)
+            ON DELETE CASCADE ON UPDATE CASCADE
+        );
+
+        -- Crear usuario web y conceder permisos
+        CREATE USER web WITH PASSWORD '<WEB_USER_PASSWORD>';
+        GRANT CONNECT ON DATABASE \"ENTORNO_LAPP\" TO web;
+        GRANT USAGE ON SCHEMA public TO web;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON entornos, usuarios, productos TO web;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO web;
+        "
+      ignore_errors: yes
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      
+    # Crear ConfigMap con variables de entorno para PostgreSQL
+    - name: Crear ConfigMap con variables de entorno para PostgreSQL
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: {{ app_name }}-db-config
+          namespace: {{ web_app_namespace }}
+        data:
+          pg_connection.php: |
+            <?php
+            // Configuración de conexión a PostgreSQL
+            try {
+                \$host = 'acid-minimal-cluster.{{ postgres_namespace }}.svc.cluster.local';
+                \$dbname = 'ENTORNO_LAPP';  // Cambiado a ENTORNO_LAPP
+                \$user = 'web';
+                \$password = '<WEB_USER_PASSWORD>';
+                
+                // Verificar que la extensión pdo_pgsql esté cargada
+                if (!extension_loaded('pdo_pgsql')) {
+                    throw new Exception("La extensión PDO PostgreSQL no está instalada");
+                }
+                
+                // Cadena de conexión con parámetros adicionales
+                \$dsn = "pgsql:host=\$host;port=5432;dbname=\$dbname;application_name=entorno_lapp";
+                \$options = [
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                    PDO::ATTR_EMULATE_PREPARES => false,
+                ];
+                
+                // Conexión global para usar en otras partes de la aplicación
+                \$pdo = new PDO(\$dsn, \$user, \$password, \$options);
+                
+                // Variables disponibles para compatibilidad con código legacy
+                \$conn = \$pdo;
+            } catch (PDOException \$e) {
+                die("Error al conectar con la base de datos: " . \$e->getMessage());
+            } catch (Exception \$e) {
+                die("Error: " . \$e->getMessage());
+            }
+            ?>
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false

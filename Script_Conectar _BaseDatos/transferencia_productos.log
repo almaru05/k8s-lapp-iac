@@ -1,0 +1,27 @@
+2025-04-09 18:38:36,712 - INFO - Iniciando transferencia de productos
+2025-04-09 18:38:36,984 - INFO - Conexiones establecidas con ambas bases de datos
+2025-04-09 18:38:37,101 - INFO - Tabla producto limpiada en base de datos destino. Registros eliminados: 0
+2025-04-09 18:38:37,105 - INFO - Se obtuvieron 10 productos de la base de datos origen
+2025-04-09 18:38:37,560 - INFO - Transferencia completada:
+2025-04-09 18:38:37,561 - INFO -   - Productos transferidos exitosamente: 10
+2025-04-09 18:38:37,561 - INFO -   - Errores: 0
+2025-04-09 18:38:37,562 - INFO - Conexiones cerradas
+2025-04-09 18:38:37,563 - INFO - Proceso completado. Total de productos transferidos: 10
+2025-04-09 18:39:24,886 - INFO - Iniciando transferencia de productos
+2025-04-09 18:39:25,177 - INFO - Conexiones establecidas con ambas bases de datos
+2025-04-09 18:39:25,299 - INFO - Tabla producto limpiada en base de datos destino. Registros eliminados: 10
+2025-04-09 18:39:25,304 - INFO - Se obtuvieron 10 productos de la base de datos origen
+2025-04-09 18:39:25,802 - INFO - Transferencia completada:
+2025-04-09 18:39:25,803 - INFO -   - Productos transferidos exitosamente: 10
+2025-04-09 18:39:25,804 - INFO -   - Errores: 0
+2025-04-09 18:39:25,804 - INFO - Conexiones cerradas
+2025-04-09 18:39:25,805 - INFO - Proceso completado. Total de productos transferidos: 10
+2025-04-09 18:39:42,649 - INFO - Iniciando transferencia de productos
+2025-04-09 18:39:42,951 - INFO - Conexiones establecidas con ambas bases de datos
+2025-04-09 18:39:43,077 - INFO - Tabla producto limpiada en base de datos destino. Registros eliminados: 10
+2025-04-09 18:39:43,082 - INFO - Se obtuvieron 10 productos de la base de datos origen
+2025-04-09 18:39:43,581 - INFO - Transferencia completada:
+2025-04-09 18:39:43,582 - INFO -   - Productos transferidos exitosamente: 10
+2025-04-09 18:39:43,582 - INFO -   - Errores: 0
+2025-04-09 18:39:43,583 - INFO - Conexiones cerradas
+2025-04-09 18:39:43,583 - INFO - Proceso completado. Total de productos transferidos: 10

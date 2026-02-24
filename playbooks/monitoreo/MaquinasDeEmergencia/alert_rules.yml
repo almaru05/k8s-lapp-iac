@@ -1,0 +1,22 @@
+groups:
+- name: node_alerts
+  rules:
+  - alert: HighCPUUsage
+    expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: "CPU usage crítico en {{ $labels.instance }}"
+      description: "El nodo {{ $labels.instance }} tiene un uso de CPU por encima del 90% durante más de 5 minutos."
+      action: "scale_up"
+
+  - alert: HighMemoryUsage
+    expr: (node_memory_MemTotal_bytes - node_memory_MemFree_bytes - node_memory_Buffers_bytes - node_memory_Cached_bytes) / node_memory_MemTotal_bytes * 100 > 90
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Uso de memoria crítico en {{ $labels.instance }}"
+      description: "El nodo {{ $labels.instance }} tiene un uso de memoria por encima del 90% durante más de 5 minutos."
+      action: "scale_up"

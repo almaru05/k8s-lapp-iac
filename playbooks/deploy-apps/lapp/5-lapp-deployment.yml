@@ -1,0 +1,92 @@
+---
+# 5-lapp-deployment.yml
+- name: Desplegar aplicación LAPP en Kubernetes
+  hosts: kubernetes
+  become: true
+    
+  tasks:
+    # Crear Deployment para Apache+PHP con montaje de archivos locales
+    - name: Crear Deployment para Apache+PHP con montaje de archivos locales
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: {{ app_name }}
+          namespace: {{ web_app_namespace }}
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: {{ app_name }}
+          template:
+            metadata:
+              labels:
+                app: {{ app_name }}
+            spec:
+              containers:
+              - name: apache-php
+                image: php:8-apache-bullseye
+                command:
+                - /bin/bash
+                - -c
+                - |
+                  apt-get update && \
+                  apt-get install -y libpq-dev && \
+                  docker-php-ext-install pgsql && \
+                  docker-php-ext-install pdo_pgsql && \
+                  echo "DocumentRoot /var/www/html" > /etc/apache2/sites-available/000-default.conf && \
+                  echo "DirectoryIndex index.php" >> /etc/apache2/sites-available/000-default.conf && \
+                  echo "ServerName localhost" >> /etc/apache2/sites-available/000-default.conf && \
+                  echo "<Directory /var/www/html>" >> /etc/apache2/sites-available/000-default.conf && \
+                  echo "  AllowOverride All" >> /etc/apache2/sites-available/000-default.conf && \
+                  echo "  Require all granted" >> /etc/apache2/sites-available/000-default.conf && \
+                  echo "</Directory>" >> /etc/apache2/sites-available/000-default.conf && \
+                  apache2-foreground
+                ports:
+                - containerPort: 80
+                resources:
+                  limits:
+                    memory: "{{ container_memory_limit }}"
+                    cpu: "{{ container_cpu_limit }}"
+                  requests:
+                    memory: "{{ container_memory_request }}"
+                    cpu: "{{ container_cpu_request }}"
+                volumeMounts:
+                - name: app-files-volume
+                  mountPath: /var/www/html
+                - name: db-config
+                  mountPath: /var/www/html/config
+              volumes:
+              - name: app-files-volume
+                persistentVolumeClaim:
+                  claimName: app-files-pvc
+              - name: db-config
+                configMap:
+                  name: {{ app_name }}-db-config
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+    
+    # Crear Service para exponer la aplicación
+    - name: Crear Service para la aplicación web
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: {{ app_name }}
+          namespace: {{ web_app_namespace }}
+        spec:
+          selector:
+            app: {{ app_name }}
+          ports:
+          - port: 80
+            targetPort: 80
+            nodePort: {{ http_nodeport }}
+          type: NodePort
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false

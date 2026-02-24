@@ -1,0 +1,218 @@
+---
+# 2.5-postgres-ssl.yml
+- name: Configurar SSL para PostgreSQL en Kubernetes
+  hosts: kubernetes
+  become: true
+  
+  tasks:
+      # Crear directorio para certificados SSL
+    - name: Crear directorio para certificados SSL en el nodo master
+      file:
+        path: "{{ remote_cert_path }}"
+        state: directory
+        mode: '0755'
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+        
+    # Copiar certificados al nodo master
+    - name: Copiar certificados SSL al nodo master
+      copy:
+        src: "{{ certificates_path }}/"
+        dest: "{{ remote_cert_path }}/"
+        directory_mode: '0755'
+        mode: '0644'
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      
+    # Verificar que existen los certificados Let's Encrypt
+    - name: Verificar que existen certificados Let's Encrypt
+      stat:
+        path: "{{ remote_cert_path }}/fullchain.pem"
+      register: cert_file
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+    
+    - name: Verificar que existe la clave privada Let's Encrypt
+      stat:
+        path: "{{ remote_cert_path }}/privkey.pem"
+      register: key_file
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+    
+    - name: Advertir si no se encuentran los certificados
+      debug:
+        msg: "⚠️ ADVERTENCIA: No se encontraron certificados Let's Encrypt en {{ remote_cert_path }}. Asegúrate de que los certificados existan antes de continuar."
+      when: not cert_file.stat.exists or not key_file.stat.exists
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+    
+    # Crear Secret con los certificados Let's Encrypt para PostgreSQL
+    - name: Crear Secret con certificados Let's Encrypt para PostgreSQL
+      shell: |
+        kubectl create secret generic acid-minimal-cluster-ssl \
+          --from-file=ca.crt={{ remote_cert_path }}/fullchain.pem \
+          --from-file=server.crt={{ remote_cert_path }}/fullchain.pem \
+          --from-file=server.key={{ remote_cert_path }}/privkey.pem \
+          --namespace {{ postgres_namespace }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+      when: cert_file.stat.exists and key_file.stat.exists
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+    
+    # Obtener el nombre del pod principal
+    - name: Obtener el nombre del pod principal de PostgreSQL
+      shell: kubectl get pods -l application=spilo -L spilo-role | grep master | awk '{print $1}'
+      register: pg_master_pod
+      changed_when: false
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      until: pg_master_pod.stdout != ""
+      retries: 20
+      delay: 10
+    
+    # Copiar certificados directamente al pod de PostgreSQL
+    - name: Copiar certificados SSL al pod de PostgreSQL
+      shell: |
+        # Crear directorios necesarios en el pod
+        kubectl exec {{ pg_master_pod.stdout }} -- mkdir -p /home/postgres/pgdata/ssl
+        
+        # Verificar permisos del directorio
+        kubectl exec {{ pg_master_pod.stdout }} -- chmod 700 /home/postgres/pgdata/ssl
+        
+        # Copiar certificados al pod
+        kubectl cp {{ remote_cert_path }}/fullchain.pem {{ pg_master_pod.stdout }}:/home/postgres/pgdata/ssl/server.crt
+        kubectl cp {{ remote_cert_path }}/fullchain.pem {{ pg_master_pod.stdout }}:/home/postgres/pgdata/ssl/ca.crt
+        kubectl cp {{ remote_cert_path }}/privkey.pem {{ pg_master_pod.stdout }}:/home/postgres/pgdata/ssl/server.key
+        
+        # Establecer permisos correctos
+        kubectl exec {{ pg_master_pod.stdout }} -- chmod 600 /home/postgres/pgdata/ssl/server.key
+        kubectl exec {{ pg_master_pod.stdout }} -- chmod 644 /home/postgres/pgdata/ssl/server.crt
+        kubectl exec {{ pg_master_pod.stdout }} -- chmod 644 /home/postgres/pgdata/ssl/ca.crt
+        
+        # Cambiar propietario a postgres
+        kubectl exec {{ pg_master_pod.stdout }} -- chown -R postgres:postgres /home/postgres/pgdata/ssl
+        
+        echo "Certificados copiados correctamente"
+      when: cert_file.stat.exists and key_file.stat.exists
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+    
+    # Modificar postgresql.conf para habilitar SSL
+    - name: Configurar PostgreSQL para usar SSL
+      shell: |
+        kubectl exec {{ pg_master_pod.stdout }} -- bash -c "
+        echo '
+        # Configuración SSL
+        ssl = on
+        ssl_cert_file = '/home/postgres/pgdata/ssl/server.crt'
+        ssl_key_file = '/home/postgres/pgdata/ssl/server.key'
+        ssl_ca_file = '/home/postgres/pgdata/ssl/ca.crt'
+        ' >> /home/postgres/pgdata/postgresql.conf"
+      when: cert_file.stat.exists and key_file.stat.exists
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+    
+    # Reiniciar el pod para aplicar cambios
+    - name: Reiniciar PostgreSQL para aplicar configuración SSL
+      shell: kubectl delete pod {{ pg_master_pod.stdout }}
+      when: cert_file.stat.exists and key_file.stat.exists
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+    
+    # Esperar a que se apliquen los cambios
+    - name: Esperar a que PostgreSQL se reinicie
+      pause:
+        seconds: 60
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      when: cert_file.stat.exists and key_file.stat.exists
+    
+    # Obtener el nuevo nombre del pod principal después del reinicio
+    - name: Obtener el nuevo nombre del pod principal de PostgreSQL
+      shell: kubectl get pods -l application=spilo -L spilo-role | grep master | awk '{print $1}'
+      register: new_pg_master_pod
+      changed_when: false
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      until: new_pg_master_pod.stdout != ""
+      retries: 20
+      delay: 10
+      when: cert_file.stat.exists and key_file.stat.exists
+    
+    # Verificar la configuración SSL
+    - name: Verificar que SSL esté habilitado en PostgreSQL
+      shell: |
+        kubectl exec {{ new_pg_master_pod.stdout }} -- psql -U postgres -c "SHOW ssl;"
+      register: ssl_status
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      ignore_errors: yes
+      when: cert_file.stat.exists and key_file.stat.exists and new_pg_master_pod.stdout is defined
+      
+    - name: Mostrar estado de SSL en PostgreSQL
+      debug:
+        msg: "Estado de SSL en PostgreSQL: {{ ssl_status.stdout | default('No disponible') }}"
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      when: cert_file.stat.exists and key_file.stat.exists and ssl_status is defined
+      
+    # Modificar el archivo de conexión PHP para usar SSL
+    - name: Actualizar el ConfigMap de conexión a PostgreSQL para usar SSL
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: {{ app_name }}-db-config
+          namespace: {{ web_app_namespace }}
+        data:
+          pg_connection.php: |
+            <?php
+            // Configuración de conexión a PostgreSQL con SSL
+            try {
+                \$host = 'acid-minimal-cluster.{{ postgres_namespace }}.svc.cluster.local';
+                \$dbname = 'ENTORNO_LAPP';
+                \$user = 'web';
+                \$password = '<WEB_USER_PASSWORD>';
+                
+                // Verificar que la extensión pdo_pgsql esté cargada
+                if (!extension_loaded('pdo_pgsql')) {
+                    throw new Exception("La extensión PDO PostgreSQL no está instalada");
+                }
+                
+                // Configuración SSL
+                \$sslmode = 'require'; // Opciones: disable, allow, prefer, require, verify-ca, verify-full
+                
+                // Cadena de conexión con parámetros SSL
+                \$dsn = "pgsql:host=\$host;port=5432;dbname=\$dbname;sslmode=\$sslmode;application_name=entorno_lapp_ssl";
+                
+                \$options = [
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                    PDO::ATTR_EMULATE_PREPARES => false,
+                ];
+                
+                // Conexión global para usar en otras partes de la aplicación
+                \$pdo = new PDO(\$dsn, \$user, \$password, \$options);
+                
+                // Variables disponibles para compatibilidad con código legacy
+                \$conn = \$pdo;
+            } catch (PDOException \$e) {
+                die("Error al conectar con la base de datos: " . \$e->getMessage());
+            } catch (Exception \$e) {
+                die("Error: " . \$e->getMessage());
+            }
+            ?>
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      when: cert_file.stat.exists and key_file.stat.exists

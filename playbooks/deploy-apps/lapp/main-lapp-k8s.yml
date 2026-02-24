@@ -1,0 +1,27 @@
+---
+# main-lapp-k8s.yml
+# Playbook principal que importa todos los componentes de la instalación LAPP en Kubernetes
+
+- name: Importar configuración de PostgreSQL en Kubernetes
+  import_playbook: 1-postgres-k8s.yml
+
+- name: Importar configuración avanzada de PostgreSQL
+  import_playbook: 2-postgres-config.yml
+
+- name: Importar configuración SSL de PostgreSQL
+  import_playbook: 2.5-postgres-ssl.yml
+
+- name: Importar configuración de base de datos para LAPP
+  import_playbook: 3-database-setup.yml
+
+- name: Importar configuración de archivos de aplicación
+  import_playbook: 4-app-files-setup.yml
+
+- name: Importar despliegue de aplicación LAPP
+  import_playbook: 5-lapp-deployment.yml
+
+- name: Importar configuración SSL
+  import_playbook: 6-lapp-ssl-deployment.yml
+
+#- name: Importar verificación del despliegue
+#  import_playbook: 7-verification.yml

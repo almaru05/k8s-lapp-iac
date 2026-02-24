@@ -1,0 +1,288 @@
+---
+# 6-lapp-ssl-deployment.yml
+- name: Configurar LAPP Stack con SSL en Kubernetes
+  hosts: kubernetes
+  become: true
+
+  tasks:
+    # Verificar que existe el ConfigMap de conexión a base de datos
+    - name: Verificar que existe el ConfigMap de base de datos
+      shell: kubectl get configmap {{ app_name }}-db-config -n {{ web_app_namespace }} || echo "no existe"
+      register: db_config_check
+      changed_when: false
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      ignore_errors: true
+      
+    - name: Mostrar advertencia si falta el ConfigMap
+      when: db_config_check.stdout is defined and "no existe" in db_config_check.stdout
+      debug:
+        msg: "⚠️ ADVERTENCIA: El ConfigMap {{ app_name }}-db-config no existe. Ejecute primero el playbook 3-database-setup.yml."
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+
+    # Verificar si el Secret TLS ya existe
+    - name: Verificar si el Secret TLS ya existe
+      shell: kubectl get secret apache-ssl-cert -n {{ web_app_namespace }} || echo "no existe"
+      register: ssl_secret_check
+      changed_when: false
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      ignore_errors: true
+
+    # Mostrar salida del chequeo del Secret TLS (deb)
+    - name: DEBUG - Mostrar salida de ssl_secret_check
+      debug:
+        var: ssl_secret_check.stdout
+
+    # Crear el Secret TLS con los certificados si no existe
+    - name: Crear Secret TLS con certificados Let's Encrypt
+      shell: |
+        kubectl create secret tls apache-ssl-cert \
+          --cert={{ remote_cert_path }}/fullchain.pem \
+          --key={{ remote_cert_path }}/privkey.pem \
+          --namespace {{ web_app_namespace }}
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      when: ssl_secret_check.stdout is defined and "no existe" in ssl_secret_check.stdout
+
+
+    # Actualizar Secret TLS si ya existe
+    - name: Actualizar Secret TLS con certificados Let's Encrypt
+      shell: |
+        kubectl create secret tls apache-ssl-cert \
+          --cert={{ remote_cert_path }}/fullchain.pem \
+          --key={{ remote_cert_path }}/privkey.pem \
+          --namespace {{ web_app_namespace }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+      when: ssl_secret_check.stdout is defined and "no existe" not in ssl_secret_check.stdout
+
+    # Crear ConfigMap para script de inicialización
+    - name: Crear ConfigMap para script de inicialización
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: apache-init-script
+          namespace: {{ web_app_namespace }}
+        data:
+          init.sh: |
+            #!/bin/bash
+            set -e
+            
+            echo "=== Instalando dependencias y extensiones PHP ==="
+            apt-get update
+            apt-get install -y libpq-dev curl ssl-cert
+            # Instalación de extensiones PHP para PostgreSQL
+            docker-php-ext-install pgsql
+            docker-php-ext-install pdo_pgsql
+            # Verificar que las extensiones estén instaladas
+            echo "✅ Extensiones PHP instaladas:"
+            php -m | grep -E 'pgsql|pdo'
+            
+            echo "=== Configurando certificados SSL ==="
+            # Crear directorios necesarios
+            mkdir -p /etc/apache2/ssl
+            echo "✅ Directorio /etc/apache2/ssl creado"
+            
+            # Si no hay certificados disponibles, crear autofirmados
+            if [ ! -f /ssl-secret/tls.crt ] || [ ! -f /ssl-secret/tls.key ]; then
+              echo "⚠️ No se encontraron certificados en el secret. Creando certificado autofirmado..."
+              make-ssl-cert generate-default-snakeoil --force-overwrite
+              cp /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/apache2/ssl/fullchain.pem
+              cp /etc/ssl/private/ssl-cert-snakeoil.key /etc/apache2/ssl/privkey.pem
+            else
+              # Copiar certificados del secret
+              cp /ssl-secret/tls.crt /etc/apache2/ssl/fullchain.pem
+              cp /ssl-secret/tls.key /etc/apache2/ssl/privkey.pem
+            fi
+            
+            # Establecer permisos correctos
+            chmod 600 /etc/apache2/ssl/privkey.pem
+            chmod 644 /etc/apache2/ssl/fullchain.pem
+            echo "✅ Certificados verificados y con permisos correctos:"
+            ls -la /etc/apache2/ssl/
+            
+            echo "=== Configurando Apache con SSL ==="
+            # Configurar Apache con SSL
+            a2enmod ssl
+            cp /config/ssl.conf /etc/apache2/sites-available/000-default-le-ssl.conf
+            a2ensite 000-default-le-ssl.conf
+            echo "✅ Módulo SSL habilitado y configuración cargada"
+            
+            # Debug de configuración
+            echo "Contenido del archivo de configuración SSL:"
+            cat /etc/apache2/sites-available/000-default-le-ssl.conf
+            
+            # Verificar configuración
+            if apache2ctl -t; then
+              echo "✅ Configuración de Apache correcta"
+            else
+              echo "❌ Error en la configuración de Apache"
+              # No salir en caso de error para poder depurar
+              echo "Continuando de todos modos para depuración..."
+            fi
+            
+            echo "=== Verificando archivo de conexión PHP ==="
+            if [ -f /var/www/html/config/pg_connection.php ]; then
+              echo "✅ Archivo de conexión encontrado"
+              echo "Contenido del archivo de conexión:"
+              head -n 20 /var/www/html/config/pg_connection.php
+            else
+              echo "❌ Archivo de conexión no encontrado"
+              echo "Archivos disponibles en /var/www/html/config:"
+              ls -la /var/www/html/config/ || echo "Directorio no encontrado"
+              
+              echo "Creando directorio /var/www/html/config si no existe..."
+              mkdir -p /var/www/html/config
+              
+              echo "Intentando restaurar el archivo de conexión desde el ConfigMap..."
+              if [ -f /config-db/pg_connection.php ]; then
+                cp /config-db/pg_connection.php /var/www/html/config/
+                echo "✅ Archivo de conexión restaurado desde el ConfigMap"
+              else
+                echo "❌ No se pudo encontrar el archivo en el ConfigMap"
+              fi
+            fi
+            
+            echo "=== Iniciando Apache ==="
+            # Iniciar Apache en modo verbose para depuración
+            APACHE_ARGUMENTS="-e info" apache2-foreground
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+
+    # Crear ConfigMap con configuración SSL para Apache
+    - name: Crear ConfigMap para la configuración SSL de Apache
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: apache-ssl-config
+          namespace: {{ web_app_namespace }}
+        data:
+          ssl.conf: |
+            <VirtualHost *:443>
+                ServerName {{ web_domain }}
+
+                DocumentRoot /var/www/html
+                SSLEngine on
+
+                SSLCertificateFile /etc/apache2/ssl/fullchain.pem
+                SSLCertificateKeyFile /etc/apache2/ssl/privkey.pem
+
+                <Directory /var/www/html>
+                    Options Indexes FollowSymLinks
+                    AllowOverride All
+                    Require all granted
+                </Directory>
+
+                ErrorLog ${APACHE_LOG_DIR}/error_ssl.log
+                CustomLog ${APACHE_LOG_DIR}/access_ssl.log combined
+            </VirtualHost>
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+
+    # Crear Deployment actualizado con soporte SSL
+    - name: Crear Deployment para Apache+PHP con soporte SSL y montaje de archivos locales
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: {{ app_name }}
+          namespace: {{ web_app_namespace }}
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: {{ app_name }}
+          template:
+            metadata:
+              labels:
+                app: {{ app_name }}
+            spec:
+              containers:
+              - name: apache-php
+                image: php:8-apache-bullseye
+                command: ["/bin/bash", "/scripts/init.sh"]
+                ports:
+                - containerPort: 80
+                - containerPort: 443
+                volumeMounts:
+                - name: ssl-config
+                  mountPath: /config
+                  readOnly: true
+                - name: apache-ssl
+                  mountPath: /ssl-secret
+                  readOnly: true
+                - name: app-files-volume
+                  mountPath: /var/www/html
+                - name: db-config
+                  mountPath: /var/www/html/config
+                - name: db-config-backup
+                  mountPath: /config-db
+                  readOnly: true
+                - name: init-script
+                  mountPath: /scripts
+              volumes:
+              - name: ssl-config
+                configMap:
+                  name: apache-ssl-config
+              - name: apache-ssl
+                secret:
+                  secretName: apache-ssl-cert
+              - name: app-files-volume
+                persistentVolumeClaim:
+                  claimName: app-files-pvc
+              - name: db-config
+                configMap:
+                  name: {{ app_name }}-db-config
+              - name: db-config-backup
+                configMap:
+                  name: {{ app_name }}-db-config
+              - name: init-script
+                configMap:
+                  name: apache-init-script
+                  defaultMode: 0755
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false
+
+    # Crear Service HTTPS
+    - name: Crear Service para la aplicación web con soporte SSL
+      shell: |
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: {{ app_name }}-ssl
+          namespace: {{ web_app_namespace }}
+        spec:
+          selector:
+            app: {{ app_name }}
+          ports:
+          - name: http
+            port: 80
+            targetPort: 80
+          - name: https
+            port: 443
+            targetPort: 443
+            nodePort: {{ https_nodeport }}
+          type: NodePort
+        EOF
+      delegate_to: "{{ groups['master'][0] }}"
+      run_once: true
+      become: false

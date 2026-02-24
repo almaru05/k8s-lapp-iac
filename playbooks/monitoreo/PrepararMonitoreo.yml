@@ -1,0 +1,94 @@
+- name: Preparar el entorno Docker para el despliegue de monitoreo
+  hosts: monitoring
+  connection: ssh
+  gather_facts: true
+  become: yes
+
+  tasks:
+    - name: Actualizar índice de paquetes
+      ansible.builtin.apt:
+        update_cache: yes
+
+    - name: Instalar dependencias básicas
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg-agent
+          - software-properties-common
+          - python3-pip
+        state: present
+
+    - name: Añadir clave GPG de Docker
+      ansible.builtin.apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+
+    - name: Añadir repositorio de Docker
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        state: present
+        filename: docker
+
+    - name: Instalar Docker Engine
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+        state: present
+        update_cache: yes
+    - name: Iniciar sesión en Docker Hub
+      shell: |
+        docker login -u "cintacreo@gmail.com" -p "OukcihAGCjDOFR"
+        
+    - name: Asegurar que el servicio Docker está habilitado y ejecutándose
+      ansible.builtin.systemd:
+        name: docker
+        enabled: yes
+        state: started
+
+    - name: Añadir usuario al grupo docker
+      ansible.builtin.user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: yes
+
+    # Remover versiones existentes de docker-compose
+    - name: Comprobar si existe docker-compose
+      ansible.builtin.stat:
+        path: /usr/local/bin/docker-compose
+      register: docker_compose_stat
+
+    - name: Eliminar docker-compose existente
+      ansible.builtin.file:
+        path: /usr/local/bin/docker-compose
+        state: absent
+      when: docker_compose_stat.stat.exists
+
+    # Desinstalar paquetes de Python que pueden causar conflictos
+    - name: Desinstalar paquetes Python relacionados con Docker
+      ansible.builtin.pip:
+        name:
+          - docker
+          - docker-compose
+        state: absent
+        executable: pip3
+
+    # Instalar docker-compose v2 binario
+    - name: Instalar Docker Compose v2
+      ansible.builtin.get_url:
+        url: https://github.com/docker/compose/releases/download/v2.20.0/docker-compose-linux-x86_64
+        dest: /usr/local/bin/docker-compose
+        mode: '0755'
+        force: yes
+
+    # Crear enlace simbólico para compatibilidad
+    - name: Crear enlace simbólico para compatibilidad con el plugin Docker Compose
+      ansible.builtin.file:
+        src: /usr/local/bin/docker-compose
+        dest: /usr/libexec/docker/cli-plugins/docker-compose
+        state: link
+        force: yes
+      ignore_errors: yes

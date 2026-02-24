@@ -1,0 +1,128 @@
+---
+- name: Desplegar HAProxy + Keepalived para Kubernetes HA
+  hosts: haproxy
+  become: true
+  vars:
+    vip_address: "192.168.1.202"
+    interface: "eth0"
+    haproxy_backend_masters: "{{ groups['master'] | map('extract', hostvars, ['ansible_host']) | list }}"
+
+  tasks:
+    - name: Instalar dependencias para Docker
+      apt:
+        name:
+          - ca-certificates
+          - curl
+        state: present
+        update_cache: true
+
+    - name: Crear directorio para llaves GPG
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+    
+    - name: Esperar a que se libere el bloqueo de apt
+      shell: |
+        while lsof /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+          echo "Esperando a que se libere el bloqueo apt..."
+          sleep 5
+        done
+      register: lockcheck
+      changed_when: lockcheck.rc != 0
+      failed_when: false
+      retries: 60
+      delay: 5
+      until: lockcheck.rc == 0
+
+    - name: Asegurar que el directorio de keyrings existe
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Descargar GPG key de Docker usando shell
+      shell: |
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker.key
+        install -m 0644 /tmp/docker.key /etc/apt/keyrings/docker.asc
+      args:
+        creates: /etc/apt/keyrings/docker.asc
+
+    - name: Añadir repositorio oficial de Docker
+      copy:
+        dest: /etc/apt/sources.list.d/docker.list
+        content: |
+          deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_lsb.codename }} stable
+
+    - name: Actualizar apt y instalar Docker
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+   
+    - name: Iniciar sesión en Docker Hub
+      shell: |
+        docker login -u "cintacreo@gmail.com" -p "OukcihAGCjDOFR"
+
+    - name: Crear directorio de configuración
+      file:
+        path: "/opt/haproxy-keepalived/{{ item }}"
+        state: directory
+      loop:
+        - haproxy
+        - keepalived
+
+    - name: Crear archivo haproxy.cfg desde plantilla
+      template:
+        src: haproxy.cfg.j2
+        dest: /opt/haproxy-keepalived/haproxy/haproxy.cfg
+
+    - name: Crear archivo keepalived.conf desde plantilla
+      template:
+        src: keepalived.conf.j2
+        dest: /opt/haproxy-keepalived/keepalived/keepalived.conf
+
+    - name: Crear Dockerfile para keepalived
+      copy:
+        dest: /opt/haproxy-keepalived/keepalived/Dockerfile
+        content: |
+          FROM alpine:latest
+          RUN apk add --no-cache keepalived
+          COPY keepalived.conf /etc/keepalived/keepalived.conf
+          CMD ["keepalived", "-n", "-l", "-D"]
+
+    - name: Crear docker-compose.yml
+      copy:
+        dest: /opt/haproxy-keepalived/docker-compose.yml
+        content: |
+          version: '3'
+          services:
+            haproxy:
+              image: haproxy:latest
+              container_name: haproxy
+              restart: always
+              network_mode: host
+              volumes:
+                - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+
+            keepalived:
+              build: ./keepalived
+              container_name: keepalived
+              restart: always
+              network_mode: host
+              cap_add:
+                - NET_ADMIN
+                - NET_BROADCAST
+                - NET_RAW
+
+    - name: Construir y lanzar contenedores
+      shell: |
+        docker compose -f /opt/haproxy-keepalived/docker-compose.yml up -d --build
+      args:
+        chdir: /opt/haproxy-keepalived
+

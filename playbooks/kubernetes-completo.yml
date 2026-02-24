@@ -1,0 +1,15 @@
+---
+- import_playbook: deploy-apps/haproxy.yml
+
+- import_playbook: instalacion_Kube/install-k8s.yml
+
+- import_playbook: instalacion_Kube/join-workers.yml
+
+- import_playbook: instalacion_Kube/join-other-masters.yml
+
+- import_playbook: instalacion_Kube/install-k8s.yml
+
+- import_playbook: deploy-apps/lapp/main-lapp-k8s.yml
+
+#- import_playbook: Monitoreo_Completo.yml
+

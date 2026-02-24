@@ -1,0 +1,12 @@
+---
+- name: Instalar containerd
+  apt:
+    name: containerd
+    state: present
+
+- name: Configurar containerd
+  shell: |
+    mkdir -p /etc/containerd
+    containerd config default > /etc/containerd/config.toml
+    sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
+  notify: Reiniciar containerd

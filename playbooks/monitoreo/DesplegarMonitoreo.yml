@@ -1,0 +1,82 @@
+# Actualizado para incluir dashboards y datasources preconfigurados
+- hosts: monitoring
+  become: yes
+  vars:
+    monitoring_dir: "/home/{{ ansible_user }}/monitoring"
+    docker_compose_path: "{{ monitoring_dir }}/docker-compose.yml"
+    prometheus_config_path: "{{ monitoring_dir }}/prometheus.yml"
+    grafana_dir: "{{ monitoring_dir }}/grafana"
+    grafana_provisioning_dir: "{{ grafana_dir }}/provisioning"
+    grafana_dashboards_dir: "{{ grafana_dir }}/dashboards"
+
+  tasks:
+    - name: Crear directorio de monitoreo
+      ansible.builtin.file:
+        path: "{{ monitoring_dir }}"
+        state: directory
+        mode: '0755'
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+
+    - name: Crear directorios para provisioning de Grafana
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+      with_items:
+        - "{{ grafana_provisioning_dir }}/datasources"
+        - "{{ grafana_provisioning_dir }}/dashboards"
+        - "{{ grafana_dashboards_dir }}"
+
+    - name: Copiar docker-compose.yml
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/monitoreo.yml"
+        dest: "{{ docker_compose_path }}"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+
+    - name: Copiar prometheus.yml
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/prometheus.yml"
+        dest: "{{ prometheus_config_path }}"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+
+    - name: Copiar configuración de datasources
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/datasources.yml"
+        dest: "{{ grafana_provisioning_dir }}/datasources/datasources.yml"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+
+    - name: Copiar configuración de dashboards
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/dashboards.yml"
+        dest: "{{ grafana_provisioning_dir }}/dashboards/dashboards.yml"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+
+    - name: Copiar dashboards predefinidos
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/"
+        dest: "{{ grafana_dashboards_dir }}/"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: '0644'
+
+    - name: Desplegar con Docker Compose
+      ansible.builtin.shell:
+        cmd: cd {{ monitoring_dir }} && /usr/local/bin/docker-compose -f docker-compose.yml up -d
+      become_user: "{{ ansible_user }}"
+      register: compose_output
+      changed_when: "'Creating' in compose_output.stdout or 'Starting' in compose_output.stdout"
+
+    - name: Mostrar resultado del despliegue
+      ansible.builtin.debug:
+        var: compose_output

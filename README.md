@@ -45,6 +45,3 @@ Este repositorio contiene la infraestructura como código (IaC) y la configuraci
 
 > [!WARNING]
 > Las credenciales de Proxmox, Docker Hub y la base de datos se han redactado por seguridad. Debes sustituirlas en los archivos `main.tf` y `group_vars/all.yml` antes de ejecutar los scripts.
-
----
-Proyecto desarrollado para el módulo M14 - Entorno LAPP en Kubernetes.
